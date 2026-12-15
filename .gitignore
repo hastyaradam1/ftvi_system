@@ -1,0 +1,22 @@
+# User-uploaded files and generated media
+/uploads/*
+!/uploads/.htaccess
+/documents/*
+!/documents/.htaccess
+/moodle/uploads/*
+!/moodle/uploads/.htaccess
+/qrcodes/*
+/unit_documents/*
+!/unit_documents/.htaccess
+
+# Local credentials and environment files
+/mail_config.php
+
+# Local environment and editor files
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,6 @@
+# Disable script execution in documents directory
+<FilesMatch "\.(php|phtml|php3|php4|php5|php7|phps|cgi|pl|exe|sh)$">
+    Require all denied
+</FilesMatch>
+
+Options -ExecCGI -Indexes
