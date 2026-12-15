@@ -531,8 +531,16 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_modules') {
     $sum = array_sum($answers);
     $average = round($sum / count($answers), 2);
 
+    $submission_stage = 'transaction_start';
+    $transaction_started = false;
+
     try {
-      // Prevent duplicate submission for same student/module/teacher
+      // Keep the feedback row and completion update atomic where the tables use InnoDB.
+      $conn->begin_transaction();
+      $transaction_started = true;
+
+      // Prevent duplicate submission for the same student/course/teacher.
+      $submission_stage = 'duplicate_check';
       $identity = feedback_identity_filter($feedback_has_student_id, $student_id, $fullname, 'student_id', 'fullname', $feedback_has_fullname);
       $duplicateSql = "SELECT COUNT(*) AS cnt FROM feedback
                        WHERE " . $identity['sql'] . " AND department = ? AND stage = ? AND semester = ? AND course_id = ?";
@@ -547,58 +555,70 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_modules') {
       }
 
       $existsStmt = $conn->prepare($duplicateSql);
-      if ($existsStmt) {
-        bind_dynamic_params($existsStmt, $duplicateTypes, $duplicateParams);
-        $existsStmt->execute();
-        $cnt = (int)$existsStmt->get_result()->fetch_assoc()['cnt'];
-        $existsStmt->close();
-        if ($cnt > 0) {
-          echo json_encode(['success' => false, 'error' => 'already_submitted']);
-          exit;
-        }
+      if (!$existsStmt) {
+        throw new RuntimeException('Could not prepare duplicate-check query: ' . $conn->error);
+      }
+      bind_dynamic_params($existsStmt, $duplicateTypes, $duplicateParams);
+      $existsStmt->execute();
+      $duplicateRow = $existsStmt->get_result()->fetch_assoc();
+      $cnt = (int) ($duplicateRow['cnt'] ?? 0);
+      $existsStmt->close();
+
+      if ($cnt > 0) {
+        $conn->rollback();
+        $transaction_started = false;
+        echo json_encode(['success' => false, 'error' => 'already_submitted']);
+        exit;
       }
 
+      // Insert the submitted answers.
+      $submission_stage = 'feedback_insert_prepare';
       if ($feedback_has_student_id) {
         $stmt = $conn->prepare("INSERT INTO feedback
           (student_id, department, stage, semester, course_id, q0,q1,q2,q3,q4,q5,q6,q7,q8,q9,q10,q11, comment, average_rating, submission_date, teacher_id)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)");
-
         $params = [
           $student_id, $department, $stage, $semester, $module_id,
           $answers[0],$answers[1],$answers[2],$answers[3],$answers[4],$answers[5],$answers[6],$answers[7],$answers[8],$answers[9],$answers[10],$answers[11],
           $comment, $average, $teacher_id
         ];
-
         $types = 'iiiii' . str_repeat('i', 12) . 'sdi';
       } else {
         $stmt = $conn->prepare("INSERT INTO feedback
           (department, stage, semester, course_id, q0,q1,q2,q3,q4,q5,q6,q7,q8,q9,q10,q11, comment, average_rating, submission_date, teacher_id)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)");
-
         $params = [
           $department, $stage, $semester, $module_id,
           $answers[0],$answers[1],$answers[2],$answers[3],$answers[4],$answers[5],$answers[6],$answers[7],$answers[8],$answers[9],$answers[10],$answers[11],
           $comment, $average, $teacher_id
         ];
-
         $types = 'iiii' . str_repeat('i', 12) . 'sdi';
       }
 
-      bind_dynamic_params($stmt, $types, $params);
+      if (!$stmt) {
+        throw new RuntimeException('Could not prepare feedback INSERT: ' . $conn->error);
+      }
 
+      $submission_stage = 'feedback_insert_execute';
+      bind_dynamic_params($stmt, $types, $params);
       if (!$stmt->execute()) {
-        echo json_encode(['success' => false, 'error' => 'db_insert_failed', 'db_error' => $stmt->error]);
-        exit;
+        $insertError = $stmt->error;
+        $stmt->close();
+        throw new RuntimeException('Feedback INSERT failed: ' . $insertError);
       }
       $stmt->close();
 
-      $scope = get_course_scope($conn, intval($department), $semester);
+      // Recalculate progress after the new feedback row has been inserted.
+      $submission_stage = 'course_scope_lookup';
+      $scope = get_course_scope($conn, $department, $semester);
+
+      $submission_stage = 'feedback_target_count';
       $total = 0;
-      $dept_int = intval($department);
       if (!empty($scope['year'])) {
-        $total = get_feedback_target_total($conn, $dept_int, $semester, $scope['year']);
+        $total = get_feedback_target_total($conn, $department, $semester, $scope['year']);
       }
 
+      $submission_stage = 'completed_feedback_count';
       $completed = count_completed_feedback_targets(
         $conn,
         $student_id,
@@ -612,7 +632,8 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_modules') {
 
       $all_completed = ($total > 0 && $completed >= $total);
       if ($all_completed) {
-        save_feedback_completion(
+        $submission_stage = 'save_completion_record';
+        $completionSaved = save_feedback_completion(
           $conn,
           $student_id,
           $fullname,
@@ -622,15 +643,38 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_modules') {
           $feedback_completion_has_student_id,
           $feedback_completion_has_fullname
         );
+
+        if (!$completionSaved) {
+          throw new RuntimeException('Could not save feedback completion record.');
+        }
       }
+
+      $submission_stage = 'transaction_commit';
+      $conn->commit();
+      $transaction_started = false;
 
       echo json_encode(['success' => true, 'all_completed' => $all_completed]);
     } catch (Throwable $e) {
-      // Keep technical details in the server log; never expose database errors to students.
+      // Roll back the feedback INSERT if a later step fails, preventing partial submissions.
+      if ($transaction_started) {
+        try {
+          $conn->rollback();
+        } catch (Throwable $rollbackError) {
+          error_log('[std_feedback] Rollback failed: ' . $rollbackError->getMessage());
+        }
+      }
+
+      // Keep full diagnostics on the server only. Never expose SQL or filesystem details to students.
       $error_id = uniqid('feedback_', true);
+      $exceptionClass = get_class($e);
+      $sqlState = ($e instanceof mysqli_sql_exception) ? $e->getSqlState() : 'n/a';
       error_log(sprintf(
-        '[std_feedback:%s] Submission failed. student_id=%d department=%d stage=%d semester=%s module_id=%d teacher_id=%s error=%s at %s:%d',
+        '[std_feedback:%s] Submission failed at stage=%s; exception=%s; code=%s; sql_state=%s; student_id=%d; department=%d; stage_value=%d; semester=%s; module_id=%d; teacher_id=%s; message=%s; location=%s:%d; trace=%s',
         $error_id,
+        $submission_stage,
+        $exceptionClass,
+        (string) $e->getCode(),
+        $sqlState,
         $student_id,
         $department,
         $stage,
@@ -639,14 +683,16 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_modules') {
         $teacher_id === null ? 'null' : (string) $teacher_id,
         $e->getMessage(),
         $e->getFile(),
-        $e->getLine()
+        $e->getLine(),
+        preg_replace('/\\s+/', ' ', $e->getTraceAsString())
       ));
 
       http_response_code(500);
       echo json_encode([
         'success' => false,
         'error' => 'submission_failed',
-        'error_id' => $error_id
+        'error_id' => $error_id,
+        'stage' => $submission_stage
       ]);
     }
 
@@ -1082,7 +1128,10 @@ $('#feedbackForm').submit(function(e) {
       if (errorResponse.error_id) {
         console.error('Feedback submission error ID:', errorResponse.error_id);
       }
-      alert('هەڵە لە ناردنی فیدباک. تکایە دووبارە هەوڵ بدەرەوە. ئەگەر کێشەکە بەردەوام بوو، پەیوەندی بە بەڕێوەبەرەوە بکە.');
+      if (errorResponse.stage) {
+        console.error('Feedback submission failed at stage:', errorResponse.stage);
+      }
+      alert('هەڵە لە ناردنی فیدباک. تکایە دووبارە هەوڵ بدەرەوە. کۆدی هەڵە: ' + (errorResponse.error_id || 'نەزانراو') + '. ئەگەر کێشەکە بەردەوام بوو، پەیوەندی بە بەڕێوەبەرەوە بکە.');
       $('#submitBtn').prop('disabled', false).text('ناردن و بەردەوامبوون →');
     }
   });
