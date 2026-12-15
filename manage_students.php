@@ -2013,11 +2013,16 @@ unset($_SESSION['delete_success'], $_SESSION['delete_error']);
 
                         // Get stage from the row (column 12 - Stage, 0-indexed)
                         const stageCell = $(row).find('td:eq(12)');
-                        const stageText = stageCell.text().trim();
+                        // Normalize whitespace because the badge markup places the stage number
+                        // on a separate line, which previously prevented matching "Stage 1".
+                        const stageText = stageCell.text().replace(/\s+/g, ' ').trim();
                         let rowStage = null;
-                        if (stageText.includes('Stage 1')) rowStage = '1';
-                        else if (stageText.includes('Stage 2')) rowStage = '2';
-                        else if (stageText === 'Not Set' || stageText === '') rowStage = '0';
+                        const stageMatch = stageText.match(/\bStage\s*(\d+)\b/i);
+                        if (stageMatch) {
+                            rowStage = stageMatch[1];
+                        } else if (/^Not Set$/i.test(stageText) || stageText === '') {
+                            rowStage = '0';
+                        }
 
                         // Get status from the row (column 13 - Status, 0-indexed)
                         const statusCell = $(row).find('td:eq(13)');
