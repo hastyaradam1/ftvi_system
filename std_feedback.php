@@ -575,24 +575,24 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_modules') {
       $submission_stage = 'feedback_insert_prepare';
       if ($feedback_has_student_id) {
         $stmt = $conn->prepare("INSERT INTO feedback
-          (student_id, department, stage, semester, course_id, q0,q1,q2,q3,q4,q5,q6,q7,q8,q9,q10,q11, comment, average_rating, submission_date, teacher_id)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)");
+          (student_id, department, stage, semester, course_id, module, q0,q1,q2,q3,q4,q5,q6,q7,q8,q9,q10,q11, comment, average_rating, submission_date, teacher_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)");
         $params = [
-          $student_id, $department, $stage, $semester, $module_id,
+          $student_id, $department, $stage, $semester, $module_id, $module,
           $answers[0],$answers[1],$answers[2],$answers[3],$answers[4],$answers[5],$answers[6],$answers[7],$answers[8],$answers[9],$answers[10],$answers[11],
           $comment, $average, $teacher_id
         ];
-        $types = 'iiiii' . str_repeat('i', 12) . 'sdi';
+        $types = 'iiiiis' . str_repeat('i', 12) . 'sdi';
       } else {
         $stmt = $conn->prepare("INSERT INTO feedback
-          (department, stage, semester, course_id, q0,q1,q2,q3,q4,q5,q6,q7,q8,q9,q10,q11, comment, average_rating, submission_date, teacher_id)
+          (department, stage, semester, course_id, module, q0,q1,q2,q3,q4,q5,q6,q7,q8,q9,q10,q11, comment, average_rating, submission_date, teacher_id)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)");
         $params = [
-          $department, $stage, $semester, $module_id,
+          $department, $stage, $semester, $module_id, $module,
           $answers[0],$answers[1],$answers[2],$answers[3],$answers[4],$answers[5],$answers[6],$answers[7],$answers[8],$answers[9],$answers[10],$answers[11],
           $comment, $average, $teacher_id
         ];
-        $types = 'iiii' . str_repeat('i', 12) . 'sdi';
+        $types = 'iiiis' . str_repeat('i', 12) . 'sdi';
       }
 
       if (!$stmt) {
