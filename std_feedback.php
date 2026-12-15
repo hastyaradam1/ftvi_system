@@ -625,8 +625,29 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_modules') {
       }
 
       echo json_encode(['success' => true, 'all_completed' => $all_completed]);
-    } catch (Exception $e) {
-      echo json_encode(['success' => false, 'error' => 'exception', 'message' => $e->getMessage()]);
+    } catch (Throwable $e) {
+      // Keep technical details in the server log; never expose database errors to students.
+      $error_id = uniqid('feedback_', true);
+      error_log(sprintf(
+        '[std_feedback:%s] Submission failed. student_id=%d department=%d stage=%d semester=%s module_id=%d teacher_id=%s error=%s at %s:%d',
+        $error_id,
+        $student_id,
+        $department,
+        $stage,
+        $semester === null ? 'null' : (string) $semester,
+        $module_id,
+        $teacher_id === null ? 'null' : (string) $teacher_id,
+        $e->getMessage(),
+        $e->getFile(),
+        $e->getLine()
+      ));
+
+      http_response_code(500);
+      echo json_encode([
+        'success' => false,
+        'error' => 'submission_failed',
+        'error_id' => $error_id
+      ]);
     }
 
     exit();
@@ -1043,14 +1064,25 @@ $('#feedbackForm').submit(function(e) {
           loadModule(currentModuleIndex);
         }
       } else {
-        alert('هەڵە: ' + (response.error || 'Unknown error'));
+        if (response.error === 'submission_failed') {
+          alert('نەتوانرا فیدباکەکەت بنێردرێت. تکایە دووبارە هەوڵ بدەرەوە. ئەگەر کێشەکە بەردەوام بوو، پەیوەندی بە بەڕێوەبەرەوە بکە.');
+          if (response.error_id) {
+            console.error('Feedback submission error ID:', response.error_id);
+          }
+        } else {
+          alert('هەڵە: ' + (response.error || 'Unknown error'));
+        }
       }
       $('#submitBtn').prop('disabled', false).text('ناردن و بەردەوامبوون →');
     },
     error: function(xhr, status, error) {
       console.error('Error submitting feedback:', error);
       console.error('Response:', xhr.responseText);
-      alert('هەڵە لە ناردنی فیدباک. تکایە دووبارە هەوڵ بدەرەوە.');
+      const errorResponse = xhr.responseJSON || {};
+      if (errorResponse.error_id) {
+        console.error('Feedback submission error ID:', errorResponse.error_id);
+      }
+      alert('هەڵە لە ناردنی فیدباک. تکایە دووبارە هەوڵ بدەرەوە. ئەگەر کێشەکە بەردەوام بوو، پەیوەندی بە بەڕێوەبەرەوە بکە.');
       $('#submitBtn').prop('disabled', false).text('ناردن و بەردەوامبوون →');
     }
   });
